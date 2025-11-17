@@ -1,0 +1,362 @@
+
+# all_files_combined.txt
+
+
+# Task.cc
+
+#include "Task.h"
+Task::Task()
+{
+
+}
+Task::~Task()
+{
+
+}
+void Task::process()
+{
+
+}
+
+# Task.h
+
+#ifndef __Task_H__
+#define __Task_H__
+class Task
+{
+public:
+    Task();
+    virtual void process()=0;
+    virtual ~Task()=0;
+};
+
+
+
+
+
+#endif
+
+# TaskQueue.h
+
+#ifndef __taskQue_H__
+#define __taskQue_H__
+#include<mutex>
+#include<queue>
+#include<condition_variable>
+#include<functional>
+using std::mutex;
+using std::queue;
+using std::condition_variable;
+using std::unique_lock;
+template<class T>
+class TaskQue
+{
+//data members
+private:
+    queue<T> _que;
+    size_t _capacity;
+    mutex _mutex;
+    condition_variable _notFull;
+    condition_variable _notEmpty;
+    bool _isExit;
+//private function - no necesscity to set as private
+public:
+    bool isFull();
+    bool isEmpty();
+//public function
+public:
+    TaskQue(size_t capa);
+    void push(T value);
+    T pop();
+    void arouse();
+};
+
+#include "TaskQueue.hpp"
+#endif
+
+# TaskQueue.hpp
+
+template<class T>
+TaskQue<T>::TaskQue(size_t capa)
+:_capacity(capa),_isExit(false)
+{}
+template<class T>
+bool TaskQue<T>::isFull()
+{
+    return _que.size()==_capacity;
+}
+template<class T>
+bool TaskQue<T>::isEmpty()
+{
+    return _que.size()==0;
+}
+#include<iostream>
+template<class T>
+void TaskQue<T>::push(T value)
+{
+    unique_lock<mutex> ul(_mutex);
+    while(isFull())
+    {
+        _notFull.wait(ul);
+    }
+    _que.push(value);
+    std::cout<<"[put] TaskQue<T>::push()"<<std::endl;
+    _notEmpty.notify_one();
+}
+template<class T>
+T TaskQue<T>::pop()
+{
+    unique_lock<mutex> ul(_mutex);
+    while(isEmpty() && !_isExit)//set isExit to true to let the while loop exit.
+    {
+        _notEmpty.wait(ul);
+    }
+    if(_isExit)
+    {
+        return T{};//pop出一个标识终止的任务T;
+    }
+    T temp{_que.front()};
+    _que.pop();
+    std::cout<<"[take] TaskQue<T>::pop()"<<std::endl;
+    _notFull.notify_one();
+    return std::move(temp);
+}
+template<class T>
+void TaskQue<T>::arouse()
+{
+    _isExit=true;
+    _notEmpty.notify_all();
+}
+
+# test2.cc
+
+#include "Task.h"
+#include "TaskQueue.h"
+#include "ThreadPool.h"
+#include<chrono>
+#include<random>
+#include<iostream>
+#include<memory>
+#include<mutex>
+#include<atomic>
+#include<string>
+#include<vector>
+using std::unique_ptr;
+using std::vector;
+std::mutex mu;
+std::atomic<int> times{0};
+
+class MyTask
+:public Task
+{
+public:
+    void process() override
+    {
+        ::srand(::clock());
+        mu.lock();
+        std::cout<<"doing something"<<"["<<::rand()%80<<"]";
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::cout<<"   --->done"<<std::endl;
+        mu.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        times++;
+    }
+};
+int main(int argc,char**argv)
+{
+    if(argc!=2)
+    {
+        return 1;
+    }
+    ThreadPool pool(5,10);
+    pool.start();
+    size_t cnt = std::stoi(argv[1]);
+    /* unique_ptr<Task> mt{new MyTask()}; */
+    /* thread add([cnt,&pool,&mt]() mutable */
+    /*            { */
+    /*                 while(--cnt) */
+    /*                 { */
+    /*                     pool.addTask(mt.get()); */
+    /*                 } */
+    /*                 std::this_thread::sleep_for(std::chrono::milliseconds(200)); */
+    /*            }); */
+    /* add.join(); */
+    /* pool.stop(); */
+    vector<unique_ptr<Task>> mt;
+    mt.reserve(10);
+    for(int i=0;i<10;i++)
+    {
+        mt.push_back(std::make_unique<MyTask>());
+    }
+    int i=0;
+    while(--cnt)
+    {
+        pool.addTask(mt[i++].get());
+        /* std::this_thread::sleep_for(std::chrono::milliseconds(200)); */
+    }
+    pool.stop();
+    std::cout<<"[][][][][][][->]"<<"times : "<<times<<"\n";
+    return 0;
+}
+
+# test.cc
+
+#include "Task.h"
+#include "TaskQueue.h"
+#include "ThreadPool.h"
+#include<chrono>
+#include<random>
+#include<iostream>
+#include<memory>
+#include<mutex>
+using std::unique_ptr;
+std::mutex mu;
+class MyTask
+:public Task
+{
+public:
+    void process() override
+    {
+        ::srand(::clock());
+        mu.lock();
+        std::cout<<"doing something"<<"["<<::rand()%80<<"]";
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::cout<<"   --->done"<<std::endl;
+        mu.unlock();
+    }
+};
+int main()
+{
+    ThreadPool pool(5,10);
+    pool.start();
+    size_t cnt=21;
+    unique_ptr<Task> mt{new MyTask()};
+    thread add([cnt,&pool,&mt]() mutable
+               {
+                    while(--cnt)
+                    {
+                        pool.addTask(mt.get());
+                        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    }
+               });
+    add.join();
+    pool.stop();
+    /* unique_ptr<Task> mt(new MyTask()); */
+    /* while(--cnt) */
+    /* { */
+    /*     pool.addTask(mt.get()); */
+    /* } */
+    /* pool.stop(); */
+    return 0;
+}
+
+# ThreadPool.cc
+
+#include "ThreadPool.h"
+#include "Task.h"
+#include<iostream>
+#include<unistd.h>
+using std::cout;
+using std::endl;
+ThreadPool::ThreadPool(size_t threadNum,size_t queSize)
+    :_threadNum(threadNum)
+    ,_threads()
+    ,_queSize(queSize)
+    ,_taskQue(_queSize)
+     ,_isExit(false)
+{
+
+}
+ThreadPool::~ThreadPool()
+{
+
+}
+//线程池启动与停止
+void ThreadPool::start()
+{
+    for(size_t idx = 0;idx < _threadNum; ++idx)
+    {
+        _threads.emplace_back(&ThreadPool::doTask,this);//使用emplace_back原地构造
+    }
+}
+void ThreadPool::stop()
+{
+    _isExit = true;//线程开始回收
+    _taskQue.arouse();
+    for(thread & worker:_threads)
+    {
+        worker.join();
+    }
+}
+//添加任务与分配任务
+void ThreadPool::addTask(TaskType ptask)
+{
+    if(ptask)
+    {
+        _taskQue.push(ptask);
+    }
+
+}
+    ThreadPool::TaskType
+ThreadPool::getTask()
+{
+    return _taskQue.pop();
+}
+
+//线程池交给工作线程执行的任务
+void ThreadPool::doTask()
+{
+    while(!_taskQue.isEmpty() || !_isExit)
+    {
+        TaskType ptask=getTask();
+        if(ptask==nullptr)
+        {
+            cout<<"isEmpty():"<<"["<<_taskQue.isEmpty()<<"]"<<"doing a task for termination!!! Tasks have been completed!"<<endl;
+            sleep(1);
+            continue;
+        }
+        ptask->process();
+    }
+}
+
+
+
+# ThreadPool.h
+
+#ifndef __ThreadPool_H__
+#define __ThreadPool_H__
+#include<vector>
+#include<thread>
+
+#include "Task.h"
+#include "TaskQueue.h"
+
+using std::vector;
+using std::thread;
+class ThreadPool
+{
+public:
+    using TaskType=Task *;
+    //data member
+private:
+    size_t _threadNum;
+    vector<thread> _threads;//线程池
+    size_t _queSize;
+    TaskQue<TaskType> _taskQue;//任务队列
+    bool _isExit;
+    //public function
+public:
+    ThreadPool(size_t threadNum,size_t queSize);
+    ~ThreadPool();
+    //线程池启动与停止
+    void start();
+    void stop();
+
+    //添加任务与分配任务
+    void addTask(TaskType ptask);
+    TaskType getTask();
+
+    //线程池交给工作线程执行的任务
+    void doTask();
+};
+#endif

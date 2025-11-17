@@ -1,0 +1,26 @@
+void test0(){
+    string filename = "test.cc";
+    ifstream ifs(filename); 
+
+    if(!ifs){
+        cerr << "ifs open file fail!";
+        return;
+    }
+    
+    //读取一个文件的所有内容先要获取文件的大小
+    //将游标放到了文件的最后（尾后）
+    fs.seekg(0,std::ios::end);
+    long length = ifs.tellg();//获取尾后下标，实际就是总的字符数
+    cout << length << endl;
+
+    char * pdata = new char[length + 1]();
+    //需要将游标再放置到文件开头
+    ifs.seekg(0,std::ios::beg);
+    ifs.read(pdata,length);
+
+    //content包含了文件的所有内容，包括空格、换行
+    string content(pdata);
+    cout << "content:" << content << endl;
+    /* cout << pdata << endl; */
+    ifs.close();
+}

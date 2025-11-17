@@ -1,0 +1,141 @@
+#ifndef __consumer_H__
+#define __consumer_H__
+#include "taskQue.h"
+template<class T>
+class consumer
+{
+    //data menmber, none
+    //public function
+public:
+    void consume(taskQue<T> & taskque);
+};
+
+#include "consumer.hpp"
+#endif
+#include<iostream>
+template<class T>
+void consumer<T>::consume(taskQue<T> & taskque)
+{
+    int cnt=21;
+    while(--cnt)
+    {
+        T temp{taskque.pop()};
+        std::cout<<"consume "<<temp<<"from taskque\n";
+    }
+}
+#ifndef __producer_H__
+#define __producer_H__
+#include "taskQue.h"
+template<class T>
+class producer
+{
+    //data member,none
+    //public function
+public:
+    void produce(taskQue<T> taskque);
+};
+
+#include "producer.hpp"
+#endif
+#include<random>
+#include<iostream>
+template<class T>
+void producer<T>::produce(taskQue<T> & taskque)
+{
+    int cnt =21;
+    while(--cnt)
+    {
+        std::random_device rd;
+        std::mt19937 gen(rd());
+        std::uniform_int_distribution<> distrib(1,100);
+        int random_number = distrib(gen);
+        taskque.push(random_number);
+        std::cout<<"produce "<<random_number<<"in taskQue\n";
+    }
+}
+#ifndef __taskQue_H__
+#define __taskQue_H__
+#include<mutex>
+#include<queue>
+#include<condition_variable>
+using std::mutex;
+using std::queue;
+using std::condition_variable;
+template<class T>
+class taskQue
+{
+//data members
+private:
+    queue<T> _que;
+    size_t _capacity;
+    mutex _mutex;
+    condition_variable _notFull;
+    condition_variable _notEmpty;
+//private function
+private:
+    bool isFull();
+    bool isEmpty();
+//public function
+public:
+    taskQue(size_t capa);
+    void push(T value);
+    T pop();
+};
+
+#include "taskQue.hpp"
+#endif
+template<class T>
+taskQue<T>::taskQue(size_t capa)
+:_capacity(capa)
+{}
+template<class T>
+bool taskQue<T>::isFull()
+{
+    return _que.size()==_capacity;
+}
+template<class T>
+bool taskQue<T>::isEmpty()
+{
+    return _que.size==0;
+}
+template<class T>
+void taskQue<T>::push(T value)
+{
+    unique_lock<mutex> ul(_mutex);
+    while(isFull())
+    {
+        _notFull.wait(ul);
+    }
+    _que.push(value);
+    _notEmpty.notify_one();
+}
+template<class T>
+int taskQue<T>::pop()
+{
+    unique_lock<mutex> ul(_mutex);
+    while(isEmpty())
+    {
+        _notEmpty.wait(ul);
+    }
+    T temp{_que.front()};
+    _que.pop();
+    _notFull.notify_one();
+    return std::move(temp);
+}
+#include "producer.h"
+#include "consumer.h"
+#include<thread>
+int main()
+{
+    taskQue<int> sharedque{5};
+    producer<int> pro;
+    consumer<int> con;
+
+    std::thread pt(&producer<int>::produce,&pro,std::ref(sharedque));
+    std::thread ct(&consumer<int>::consume,&con,std::ref(sharedque));
+
+    pt.join();
+    ct.join();
+    return 0;
+
+}

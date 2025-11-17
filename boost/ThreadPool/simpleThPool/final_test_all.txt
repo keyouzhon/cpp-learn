@@ -1,0 +1,230 @@
+#include <iostream>
+#include <vector>
+#include <queue>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <memory>
+#include <functional>
+#include <atomic>
+#include <string>
+
+// ===================================================================
+// 1. Task (基类)
+// ===================================================================
+class Task
+{
+public:
+    Task() = default;
+    virtual void process() = 0;
+    virtual ~Task() = default;
+};
+
+// ===================================================================
+// 2. TaskQueue (线程安全的任务队列)
+// ===================================================================
+template<class T>
+class TaskQue
+{
+private:
+    std::queue<T> _que;
+    size_t _capacity;
+    std::mutex _mutex;
+    std::condition_variable _notFull;
+    std::condition_variable _notEmpty;
+    bool _isShutdown; // 标志队列是否已关闭
+
+public:
+    TaskQue(size_t capa);
+    void push(T value);
+    T pop();
+    void shutdown(); // 用于唤醒所有线程以准备关闭
+};
+
+template<class T>
+TaskQue<T>::TaskQue(size_t capa)
+: _capacity(capa), _isShutdown(false)
+{}
+
+template<class T>
+void TaskQue<T>::push(T value)
+{
+    std::unique_lock<std::mutex> ul(_mutex);
+    _notFull.wait(ul, [this] { return _que.size() < _capacity || _isShutdown; });
+    
+    if (_isShutdown) return;
+
+    _que.push(std::move(value));
+    _notEmpty.notify_one();
+}
+
+template<class T>
+T TaskQue<T>::pop()
+{
+    std::unique_lock<std::mutex> ul(_mutex);
+    _notEmpty.wait(ul, [this] { return !_que.empty() || _isShutdown; });
+
+    if (_isShutdown && _que.empty()) {
+        return T{}; // 返回空指针作为退出信号
+    }
+
+    T temp = std::move(_que.front());
+    _que.pop();
+    _notFull.notify_one();
+    return temp;
+}
+
+template<class T>
+void TaskQue<T>::shutdown()
+{
+    std::unique_lock<std::mutex> ul(_mutex);
+    _isShutdown = true;
+    _notEmpty.notify_all();
+    _notFull.notify_all();
+}
+
+// ===================================================================
+// 3. ThreadPool (实现优雅关闭)
+// ===================================================================
+class ThreadPool
+{
+public:
+    using TaskType = std::unique_ptr<Task>;
+
+private:
+    size_t _threadNum;
+    std::vector<std::thread> _threads;
+    TaskQue<TaskType> _taskQue;
+    bool _isStarted;
+    bool _isStopping;
+
+public:
+    ThreadPool(size_t threadNum, size_t queSize);
+    ~ThreadPool();
+
+    void start();
+    void stop(); // 实现优雅关闭
+    bool addTask(TaskType ptask);
+
+private:
+    void doTask();
+};
+
+ThreadPool::ThreadPool(size_t threadNum, size_t queSize)
+: _threadNum(threadNum)
+, _taskQue(queSize)
+, _isStarted(false)
+, _isStopping(false)
+{}
+
+ThreadPool::~ThreadPool()
+{
+    if (_isStarted && !_isStopping) {
+        stop();
+    }
+}
+
+void ThreadPool::start()
+{
+    if(_isStarted) return;
+
+    _isStarted = true;
+    for (size_t i = 0; i < _threadNum; ++i) {
+        _threads.emplace_back(&ThreadPool::doTask, this);
+    }
+}
+
+void ThreadPool::stop()
+{
+    if (_isStopping) return;
+
+    _isStopping = true;
+    _taskQue.shutdown();
+
+    for (auto& worker : _threads) {
+        worker.join();
+    }
+    _isStarted = false;
+}
+
+bool ThreadPool::addTask(TaskType ptask)
+{
+    if (_isStopping || !_isStarted) return false;
+    
+    if (ptask) {
+        _taskQue.push(std::move(ptask));
+        return true;
+    }
+    return false;
+}
+
+void ThreadPool::doTask()
+{
+    while (true) {
+        TaskType ptask = _taskQue.pop();
+
+        if (ptask == nullptr) {
+            // 这是线程可以安全退出的明确信号
+            break;
+        }
+        ptask->process();
+    }
+}
+
+// ===================================================================
+// 4. MyTask (用于测试的具体任务)
+// ===================================================================
+std::atomic<int> g_task_counter{0}; // 使用原子变量进行计数，线程安全
+
+class MyTask : public Task {
+public:
+    void process() override {
+        // 增加计数
+        g_task_counter++;
+        // 模拟一些工作
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+};
+
+// ===================================================================
+// 5. main (演示正确用法的驱动程序)
+// ===================================================================
+int main(int argc, char** argv) {
+    if (argc != 2) {
+        std::cerr << "Usage: " << argv[0] << " <number_of_tasks>" << std::endl;
+        return 1;
+    }
+
+    size_t num_tasks = std::stoi(argv[1]);
+    
+    std::cout << "Initializing ThreadPool with 5 threads and queue size of 10." << std::endl;
+    ThreadPool pool(5, 10);
+    pool.start();
+
+    // 阶段 1: 生产阶段 (快速添加所有任务)
+    std::cout << "--> [Main Thread] Starting to add " << num_tasks << " tasks (rapidly)..." << std::endl;
+    for (size_t i = 0; i < num_tasks; ++i) {
+        auto task = std::make_unique<MyTask>();
+        pool.addTask(std::move(task));
+    }
+    std::cout << "--> [Main Thread] All " << num_tasks << " tasks have been submitted." << std::endl;
+
+    // 阶段 2: 关闭与等待阶段
+    std::cout << "--> [Main Thread] Calling pool.stop() and waiting for all queued tasks to complete..." << std::endl;
+    pool.stop();
+
+    // 阶段 3: 结果验证
+    std::cout << "--> [Main Thread] Pool has stopped." << std::endl;
+    std::cout << "===============================================" << std::endl;
+    std::cout << "Total tasks submitted: " << num_tasks << std::endl;
+    std::cout << "Total tasks executed:  " << g_task_counter.load() << std::endl;
+    std::cout << "===============================================" << std::endl;
+
+    if (g_task_counter.load() == num_tasks) {
+        std::cout << "SUCCESS: All submitted tasks were executed." << std::endl;
+    } else {
+        std::cout << "FAILURE: Mismatch in executed tasks count." << std::endl;
+    }
+
+    return 0;
+}
